@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DealPilot</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2433; --muted:#667085; --line:#e4e7ec; --accent:#3559e0; --warn:#b54708; --ok:#067647; --bad:#b42318; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; justify-content:space-between; padding:14px 24px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; }
+  .pill { font-size:12px; padding:3px 10px; border-radius:999px; background:#eef2ff; color:var(--accent); }
+  .stats { display:flex; gap:12px; padding:16px 24px 0; flex-wrap:wrap; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 16px; min-width:150px; }
+  .stat b { display:block; font-size:20px; }
+  .stat span { color:var(--muted); font-size:12px; }
+  main { display:grid; grid-template-columns: 1fr 340px; gap:16px; padding:16px 24px 24px; }
+  .board { display:grid; grid-template-columns: repeat(7, minmax(150px,1fr)); gap:10px; overflow-x:auto; }
+  .col { background:#eef0f3; border-radius:10px; padding:8px; min-height:200px; }
+  .col h3 { font-size:11px; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); margin:4px 4px 8px; }
+  .deal { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:8px; cursor:pointer; }
+  .deal:hover { border-color:var(--accent); }
+  .deal .co { font-weight:600; }
+  .deal .amt { color:var(--muted); font-size:12px; }
+  .deal .ns { font-size:12px; margin-top:4px; }
+  .deal .flag { font-size:11px; color:var(--warn); margin-top:4px; }
+  aside { display:flex; flex-direction:column; gap:16px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .panel h2 { font-size:14px; margin:0 0 8px; }
+  .risk { font-size:12px; padding:6px 0; border-top:1px solid var(--line); }
+  .risk:first-of-type { border-top:0; }
+  .risk b { color:var(--warn); font-weight:600; }
+  select, textarea, button { font:inherit; width:100%; }
+  textarea { min-height:140px; padding:8px; border:1px solid var(--line); border-radius:8px; resize:vertical; }
+  select { padding:6px; border:1px solid var(--line); border-radius:8px; margin-bottom:8px; }
+  button { margin-top:8px; padding:8px; border:0; border-radius:8px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .result { font-size:12px; margin-top:10px; padding:8px; border-radius:8px; background:#f0fdf4; display:none; }
+  .result.err { background:#fef3f2; color:var(--bad); }
+  dialog { border:0; border-radius:12px; width:min(640px,92vw); padding:0; }
+  dialog .inner { padding:18px 20px; }
+  dialog h2 { margin:0 0 4px; }
+  .act { border-top:1px solid var(--line); padding:10px 0; font-size:13px; }
+  .act .meta { color:var(--muted); font-size:12px; }
+  .act .why { font-size:12px; color:var(--ok); }
+  .close { float:right; width:auto; margin:0; background:#eef0f3; color:var(--ink); }
+  @media (max-width: 1000px) { main { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>DealPilot</h1>
+  <span class="pill" id="mode">loading</span>
+</header>
+<section class="stats" id="stats"></section>
+<main>
+  <section class="board" id="board"></section>
+  <aside>
+    <div class="panel">
+      <h2>Log an email or call note</h2>
+      <select id="dealSel"></select>
+      <select id="typeSel">
+        <option value="EMAIL">Email thread</option>
+        <option value="CALL_NOTE">Call note</option>
+        <option value="MEETING_NOTE">Meeting note</option>
+      </select>
+      <textarea id="text" placeholder="Paste the thread or your notes here"></textarea>
+      <button id="logBtn">Update the deal</button>
+      <div class="result" id="result"></div>
+    </div>
+    <div class="panel">
+      <h2>Needs attention</h2>
+      <div id="risks"></div>
+    </div>
+  </aside>
+</main>
+<dialog id="dlg"><div class="inner" id="dlgBody"></div></dialog>
+
+<script>
+const STAGES = ["LEAD","QUALIFIED","DEMO","PROPOSAL","NEGOTIATION","CLOSED_WON","CLOSED_LOST"];
+const label = s => s.replace("_"," ").toLowerCase().replace(/^\w/, c => c.toUpperCase());
+const money = n => n == null ? "" : "₹" + Number(n).toLocaleString("en-IN");
+const esc = s => (s ?? "").toString().replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const get = u => fetch(u).then(r => r.json());
+
+async function load() {
+  const [deals, risks, summary, status] = await Promise.all(
+    [get("/api/deals"), get("/api/pipeline/risks"), get("/api/pipeline/summary"), get("/api/status")]);
+  document.getElementById("mode").textContent = status.extractor === "claude" ? "AI: Claude" : "AI: rules (no API key)";
+  document.getElementById("stats").innerHTML = `
+    <div class="stat"><b>${summary.openDeals}</b><span>Open deals</span></div>
+    <div class="stat"><b>${money(summary.openAmount)}</b><span>Open pipeline</span></div>
+    <div class="stat"><b>${summary.riskCount}</b><span>Risk flags</span></div>`;
+  const riskByDeal = {};
+  risks.forEach(r => (riskByDeal[r.dealId] ??= []).push(r.risk));
+  document.getElementById("board").innerHTML = STAGES.map(s => `
+    <div class="col"><h3>${label(s)}</h3>
+      ${deals.filter(d => d.stage === s).map(d => `
+        <div class="deal" data-id="${d.id}">
+          <div class="co">${esc(d.company)}</div>
+          <div class="amt">${esc(d.title)} · ${money(d.amount)}</div>
+          ${d.nextStep ? `<div class="ns">Next: ${esc(d.nextStep)}${d.nextStepDue ? " (" + d.nextStepDue + ")" : ""}</div>` : ""}
+          ${(riskByDeal[d.id] || []).map(r => `<div class="flag">⚠ ${esc(r)}</div>`).join("")}
+        </div>`).join("")}
+    </div>`).join("");
+  document.querySelectorAll(".deal").forEach(el => el.onclick = () => openDeal(el.dataset.id));
+  const sel = document.getElementById("dealSel"), keep = sel.value;
+  sel.innerHTML = deals.map(d => `<option value="${d.id}">${esc(d.company)}: ${esc(d.title)}</option>`).join("");
+  if (keep) sel.value = keep;
+  document.getElementById("risks").innerHTML = risks.length
+    ? risks.map(r => `<div class="risk"><b>${esc(r.company)}</b> · ${esc(r.risk)}</div>`).join("")
+    : `<div class="risk">Nothing flagged.</div>`;
+}
+
+async function openDeal(id) {
+  const { deal, activities } = await get("/api/deals/" + id);
+  document.getElementById("dlgBody").innerHTML = `
+    <button class="close" onclick="document.getElementById('dlg').close()">Close</button>
+    <h2>${esc(deal.company)}</h2>
+    <div class="meta">${esc(deal.title)} · ${money(deal.amount)} · ${label(deal.stage)} · ${esc(deal.contactName || "")}</div>
+    <p><b>Next step:</b> ${esc(deal.nextStep || "none")} ${deal.nextStepDue ? "(due " + deal.nextStepDue + ")" : ""}</p>
+    ${activities.map(a => `
+      <div class="act">
+        <div class="meta">${label(a.type)} · ${new Date(a.createdAt).toLocaleString()} · ${esc(a.extractor)}</div>
+        <div>${esc(a.summary)}</div>
+        ${a.stageBefore !== a.stageAfter ? `<div class="why">Moved ${label(a.stageBefore)} → ${label(a.stageAfter)}. ${esc(a.reasoning)}</div>`
+          : a.reasoning ? `<div class="meta">${esc(a.reasoning)}</div>` : ""}
+      </div>`).join("")}`;
+  document.getElementById("dlg").showModal();
+}
+
+document.getElementById("logBtn").onclick = async () => {
+  const btn = document.getElementById("logBtn"), out = document.getElementById("result");
+  const text = document.getElementById("text").value.trim();
+  if (!text) return;
+  btn.disabled = true; btn.textContent = "Reading...";
+  try {
+    const r = await fetch(`/api/deals/${document.getElementById("dealSel").value}/activities`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: document.getElementById("typeSel").value, text }) });
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.error || "Request failed");
+    const d = body.deal;
+    out.className = "result"; out.style.display = "block";
+    out.innerHTML = `<b>${esc(d.company)}</b> is now <b>${label(d.stage)}</b>${body.stageChanged ? " (moved)" : ""}.<br>
+      Next: ${esc(d.nextStep || "none")}${d.nextStepDue ? " by " + d.nextStepDue : ""}<br>
+      ${body.activity.reasoning ? esc(body.activity.reasoning) : ""}`;
+    document.getElementById("text").value = "";
+    load();
+  } catch (e) {
+    out.className = "result err"; out.style.display = "block"; out.textContent = e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = "Update the deal";
+  }
+};
+
+load();
+</script>
+</body>
+</html>
