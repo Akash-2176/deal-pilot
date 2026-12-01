@@ -94,3 +94,7 @@ static/    Dashboard
 - Gmail and calendar sync, so conversations arrive on their own
 - Per-field confidence, with low-confidence changes sent for a quick human check
 - Postgres and multi-user auth
+
+## Working on it with an AI agent
+
+`CLAUDE.md` has the build commands, layout and rules an agent should follow here, and GitHub Actions runs the tests on every push.
